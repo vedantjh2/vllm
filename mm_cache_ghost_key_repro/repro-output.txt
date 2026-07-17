@@ -1,0 +1,31 @@
+### Environment
+vllm 0.23.0 | cachetools 7.1.4 | python 3.12.6 | Linux-6.6.121.1 x86_64 | H200
+Pod: f00fd08a6ece643ed997-n0-0-master-0 (ctx prod-ltx1-k8s-2, ns kingkong-dev, container pytorch)
+venv: /home/jobuser/vllm023-venv
+
+### repro_ghost_key.py output
+[1] touch() on a missing key creates a desynced 'ghost' entry
+    'ghost' in cache data?   False
+    'ghost' in LRU order?    True
+    currsize=1  len(order)=2   (order > data => leak)
+    => CONFIRMED: order/data desync (ghost key).
+
+[2] ghost key at the head of __order => infinite eviction loop
+    before: order=['ghost','a','b'] data_has=['a','b'] currsize=2
+      popitem#0..4: evicted_key='ghost' value=None | ghost still in order? True | currsize=2  (x5)
+    => popitem() keeps selecting the ghost, returns None, never removes it, currsize never drops.
+
+[3] receiver two-pass logic => 'Expected a cached item' assertion
+    => CONFIRMED AssertionError: Expected a cached item for mm_hash='h_desynced'
+       ('h_desynced' in order=True, in data=False)
+
+### repro_hang.py output (real __setitem__ eviction path, 5s watchdog)
+  => CONFIRMED: c['c']='C' did NOT return within 5s. Cache.__setitem__ spinning in
+     'while currsize+size>maxsize: popitem()', popitem() forever re-selecting the ghost.
+
+### Exact code refs (installed vllm 0.23.0)
+vllm/utils/cache.py:120     LRUCache.touch()  -> except KeyError: self.__order[key] = None   (creates ghost)
+vllm/utils/cache.py:145     LRUCache.pop()    -> 'if key not in self: return default'        (never removes ghost)
+vllm/multimodal/cache.py:589  get_and_update_features (two-pass: touch-all then update)
+vllm/multimodal/cache.py:660  assert mm_item is not None, f"Expected a cached item for {mm_hash=}"
+vllm/v1/engine/core.py:829    preprocess path calling mm_receiver_cache.get_and_update_features
