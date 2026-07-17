@@ -121,7 +121,11 @@ class LRUCache(cachetools.LRUCache[_K, _V]):
         try:
             self._LRUCache__order.move_to_end(key)  # type: ignore
         except KeyError:
-            self._LRUCache__order[key] = None  # type: ignore
+            # Do not create an order-only entry for an absent key: doing so
+            # leaves a "ghost" in the LRU order dict that is missing from the
+            # data dict, which livelocks eviction (popitem re-selects it, pop()
+            # frees nothing, currsize never drops). See vllm-project/vllm#47958.
+            pass
 
     @overload
     def get(self, key: _K, /) -> _V | None: ...
